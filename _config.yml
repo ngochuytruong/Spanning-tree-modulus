@@ -42,3 +42,10 @@ html:
   use_issues_button: true
   use_repository_button: true
 
+# Publishes tree_book/web/modulus_app.html, the in-browser (Pyodide) experiments of
+# tree_book/interactive_modulus.ipynb, as _build/html/_static/modulus_app.html on every build
+# (see tree_book/web/modulus_web_assets.py).
+sphinx:
+  local_extensions:
+    modulus_web_assets: tree_book/web
+

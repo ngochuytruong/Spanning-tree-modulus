@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interactive spanning tree modulus</title>
+<!--
+  The in-browser (Pyodide) versions of the two interactive experiments in
+  tree_book/interactive_modulus.ipynb, in one standalone page: markup, style, Python glue,
+  Pyodide start-up and Web Worker.
+
+  - Every computation runs in Python in the visitor's browser and calls the book's
+    spanningtreemar2025.py, unchanged. At build time tree_book/web/modulus_web_assets.py copies
+    this page to _build/html/_static/ and puts the current text of spanningtreemar2025.py into
+    the empty script element with that id below. When this file is instead opened from
+    tree_book/web/ over HTTP, the page fetches ../spanningtreemar2025.py.
+  - Served over HTTP(S), Python runs in a Web Worker built from this page's own code, so the
+    page stays responsive. Opened from disk (file://), where browsers block workers, it runs on
+    the page.
+  - The book embeds this page in an iframe as modulus_app.html#explorer or #bridge; without a
+    #name it shows both experiments.
+-->
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #191919; --muted: #5f6368; --line: #d1d5da; --card: #ffffff; --accent: #2370cd;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --ink: #e6e6e6; --muted: #a8adb3; --line: #48566b; --card: #1e242c; --accent: #84b9f3;
+  }
+  html, body { margin: 0; }
+  body {
+    max-width: 62rem; margin: 0 auto; padding: 1rem;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: var(--ink); background: transparent;
+  }
+  .embedded body { max-width: none; padding: 1px; }
+  .app {
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+    padding: 0.75rem 1rem 1rem; margin: 0 0 1.5rem;
+  }
+  .embedded .app { margin: 0; }
+  h2 { font-size: 1rem; font-weight: 600; margin: 0 0 0.5rem; }
+  h2 span { font-weight: 400; color: var(--muted); }
+  form { margin: 0; }
+  fieldset {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.5rem;
+    border: 0; padding: 0; margin: 0 0 0.25rem; min-width: 0;
+  }
+  label, .choice { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; white-space: nowrap; }
+  .choice { gap: 0.9rem; }
+  .choice label { gap: 0.3rem; }
+  input[type="range"] { width: 9rem; accent-color: var(--accent); }
+  input[type="range"].wide { width: 16rem; }
+  input[type="radio"] { margin: 0; accent-color: var(--accent); }
+  select { font: inherit; padding: 0.1rem 0.25rem; }
+  output { min-width: 2.5em; font-variant-numeric: tabular-nums; }
+  .status { min-height: 1.3em; margin: 0.25rem 0 0.5rem; font-size: 0.85rem; color: var(--muted); }
+  .figure { display: block; max-width: 100%; height: auto; background: #ffffff; border-radius: 4px; transition: opacity 0.15s; }
+  [data-state="busy"] .figure { opacity: 0.55; }
+  .report {
+    margin: 0.5rem 0 0; font-size: 0.8rem; white-space: pre-wrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+</style>
+</head>
+<body>
+
+<section class="app" id="explorer">
+  <h2>Graph explorer <span>(runs in your browser)</span></h2>
+  <form>
+    <fieldset disabled>
+      <label>family
+        <select name="family">
+          <option>barbell</option><option>cycle + chord</option><option>complete</option><option>wheel</option>
+          <option>grid</option><option>nested</option><option>random geometric</option>
+        </select>
+      </label>
+      <label>size <input type="range" name="size" min="3" max="10" step="1" value="4"><output>4</output></label>
+      <span class="choice" role="radiogroup" aria-label="weights">weights
+        <label><input type="radio" name="weights" value="uniform" checked>uniform</label>
+        <label><input type="radio" name="weights" value="random 1-3">random 1-3</label>
+      </span>
+      <label>seed <input type="range" name="seed" min="0" max="20" step="1" value="0"><output>0</output></label>
+    </fieldset>
+  </form>
+  <p class="status" role="status" aria-live="polite"></p>
+  <img class="figure" alt="" hidden>
+  <pre class="report"></pre>
+</section>
+
+<section class="app" id="bridge">
+  <h2>Reinforcing a weak link <span>(runs in your browser)</span></h2>
+  <form>
+    <fieldset disabled>
+      <label>bridge weight t
+        <input class="wide" type="range" name="t" min="0.25" max="4" step="0.125" value="1"><output>1</output></label>
+    </fieldset>
+  </form>
+  <p class="status" role="status" aria-live="polite"></p>
+  <img class="figure" alt="" hidden>
+  <pre class="report"></pre>
+</section>
+
+<!-- Python, part 1: the book's algorithms, filled in at build time (see the note at the top). -->
+<script type="text/x-python" id="spanningtreemar2025.py" data-src="../spanningtreemar2025.py"></script>
+
+<!-- Python, part 2: the glue between these controls and spanningtreemar2025. -->
+<script type="text/x-python" id="modulus_app.py">
+"""
+Python side of modulus_app.html, run by Pyodide in the visitor's browser.
+
+Every modulus computation calls spanningtreemar2025 unchanged; this code only builds the
+example graphs, collects the quantities that the deflation algorithm determines and draws the
+figures. The graph builders and plotting helpers mirror the ones defined in
+interactive_modulus.ipynb, so the page shows the same pictures and numbers as the ipywidgets
+version. If you change them in the notebook, change them here as well.
+
+Each public function returns a JSON string.
+"""
+import base64
+import contextlib
+import io
+import json
+import os
+from fractions import Fraction
+
+os.environ.setdefault("MPLBACKEND", "Agg")          # no DOM inside a Web Worker
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import networkx as nx
+import numpy as np
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import LinearSegmentedColormap, to_rgba
+from matplotlib.lines import Line2D
+
+import spanningtreemar2025 as stm                    # the book's algorithms, unchanged
+
+# ---------------------------------------------------------------------------------------------
+# Quantities determined by the deflation algorithm (same as the notebook)
+# ---------------------------------------------------------------------------------------------
+
+
+def with_weights(G, sigma=None):
+    """Attach the edge weights sigma (default: all ones) to G with stm.assignw and return them as an array."""
+    sigma = np.ones(G.number_of_edges()) if sigma is None else np.asarray(sigma, dtype=float)
+    stm.assignw(G, sigma)
+    return sigma
+
+
+def tree_modulus_summary(G):
+    """Run the deflation algorithm once (stm.weta) and collect what it determines."""
+    sigma = np.array([G[u][v]["weight"] for u, v in G.edges()], dtype=float)
+    w = stm.weta(G)                                  # sigma^{-1} eta*
+    return {
+        "sigma": sigma,
+        "w": w,
+        "eta": sigma * w,
+        "mod2": 1.0 / np.sum(sigma * w**2),
+        "S": 1.0 / w.max(),
+        "D": 1.0 / w.min(),
+        "avg": sigma.sum() / (G.number_of_nodes() - 1),
+    }
+
+
+def count_spanning_trees(G):
+    """Kirchhoff's matrix-tree theorem with NumPy (networkx's version needs SciPy, which the page does not load)."""
+    A = nx.to_numpy_array(G, weight=None)
+    L = np.diag(A.sum(axis=1)) - A
+    sign, logdet = np.linalg.slogdet(L[1:, 1:])
+    return float(np.exp(logdet)) if sign > 0 else 0.0
+
+
+def report(G, res):
+    """Print the numbers behind a picture (same text as the notebook)."""
+    n, m = G.number_of_nodes(), G.number_of_edges()
+    trees = count_spanning_trees(G)
+    trees = f"{trees:,.0f}" if trees < 1e9 else f"{trees:.3e}"
+    levels = len(np.unique(np.round(res["w"], 7)))
+    homogeneous = "yes" if np.isclose(res["S"], res["D"]) else "no"
+    print(f"n = {n}, m = {m}, spanning trees = {trees}")
+    print(f"Mod_2 = {res['mod2']:.4f}   (minimum expected overlap 1/Mod_2 = {1 / res['mod2']:.4f})")
+    print(f"S = {res['S']:.4f}  <=  sigma(E)/(n-1) = {res['avg']:.4f}  <=  D = {res['D']:.4f}")
+    print(f"homogeneous: {homogeneous}   ({levels} level(s) of sigma^-1 eta*)")
+
+
+# ---------------------------------------------------------------------------------------------
+# Plotting helpers (same as the notebook)
+# ---------------------------------------------------------------------------------------------
+INK, INK2, AXIS, GRID, FAINT = "#191919", "#666666", "#c2c2c2", "#e7e7e7", "#dcdcdc"
+SERIES = ["#257de0", "#f47230", "#00b894"]
+LEVEL_RAMP = ["#84b9f3", "#519ced", "#2370cd", "#1757ac", "#0e3d7e"]
+
+plt.rcParams.update({
+    "figure.facecolor": "white", "axes.facecolor": "white", "savefig.facecolor": "white",
+    "font.size": 10, "axes.titlesize": 11, "axes.titlecolor": INK, "text.color": INK,
+    "axes.labelcolor": INK2, "axes.edgecolor": AXIS, "xtick.color": INK2, "ytick.color": INK2,
+    "axes.spines.top": False, "axes.spines.right": False,
+    "grid.color": GRID, "grid.linewidth": 0.8, "legend.frameon": False, "lines.linewidth": 2,
+})
+
+
+def fmt(x, max_den=60):
+    f = Fraction(float(x)).limit_denominator(max_den)
+    if abs(float(f) - float(x)) < 1e-7:
+        return f"{f.numerator}" if f.denominator == 1 else f"{f.numerator}/{f.denominator}"
+    return f"{x:.4f}"
+
+
+def level_palette(k):
+    if k == 1:
+        return [LEVEL_RAMP[2]]
+    return [LEVEL_RAMP[i] for i in np.linspace(0, len(LEVEL_RAMP) - 1, k).round().astype(int)]
+
+
+def draw_levels(G, pos, w, ax=None, title=None, labels=False, legend=True, only=None):
+    ax = plt.gca() if ax is None else ax
+    edges = list(G.edges())
+    w = np.round(np.asarray(w, dtype=float), 7)
+    sigma = np.array([G[u][v]["weight"] for u, v in edges], dtype=float)
+    widths = np.full(len(edges), 2.0) if np.ptp(sigma) == 0 else 1.0 + 3.0 * sigma / sigma.max()
+    levels = np.unique(w)
+    handles = None
+    if len(levels) <= len(LEVEL_RAMP):
+        color_of = dict(zip(levels, level_palette(len(levels))))
+        colors = [to_rgba(color_of[x]) for x in w]
+        handles = [Line2D([], [], color=color_of[x], lw=3, label=fmt(x)) for x in levels]
+    else:
+        cmap = LinearSegmentedColormap.from_list("sigma_inv_eta", LEVEL_RAMP)
+        norm = plt.Normalize(levels.min(), levels.max())
+        colors = [cmap(norm(x)) for x in w]
+        ax.figure.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.7,
+                           label=r"$\sigma^{-1}\eta^*$")
+    if only is not None:
+        colors = [c if x <= only + 1e-9 else to_rgba(FAINT) for c, x in zip(colors, w)]
+    nx.draw_networkx_edges(G, pos, edgelist=edges, edge_color=colors, width=widths, ax=ax)
+    nx.draw_networkx_nodes(G, pos, node_size=190 if labels else 22, node_color=INK, ax=ax)
+    if labels:
+        nx.draw_networkx_labels(G, pos, font_size=8, font_color="white", ax=ax)
+    ax.set_aspect("equal")
+    ax.axis("off")
+    if title:
+        ax.set_title(title)
+    if legend and handles:
+        ax.legend(handles=handles, title=r"$\sigma^{-1}\eta^*$", loc="upper center",
+                  bbox_to_anchor=(0.5, 0.0), ncol=len(handles), fontsize=9, title_fontsize=9,
+                  handlelength=1.6, columnspacing=1.2)
+    return ax
+
+
+# ---------------------------------------------------------------------------------------------
+# Graph families (same as the notebook)
+# ---------------------------------------------------------------------------------------------
+
+
+def barbell(k):
+    G = nx.barbell_graph(k, 1)
+    pos = {i: (-2 + np.cos(2 * np.pi * (i - (k - 1)) / k), np.sin(2 * np.pi * (i - (k - 1)) / k)) for i in range(k)}
+    pos[k] = (0.0, 0.0)
+    pos.update({j: (2 + np.cos(np.pi + 2 * np.pi * (j - k - 1) / k), np.sin(np.pi + 2 * np.pi * (j - k - 1) / k))
+                for j in range(k + 1, 2 * k + 1)})
+    return G, pos
+
+
+def build_family(family, size, seed=0):
+    if family == "barbell":
+        return barbell(size)
+    if family == "cycle + chord":
+        G = nx.cycle_graph(max(size, 4))
+        G.add_edge(0, 2)
+        return G, nx.circular_layout(G)
+    if family == "complete":
+        G = nx.complete_graph(size)
+        return G, nx.circular_layout(G)
+    if family == "wheel":
+        G = nx.wheel_graph(size + 1)
+        pos = {0: (0.0, 0.0)}
+        pos.update({i: (np.cos(2 * np.pi * i / size), np.sin(2 * np.pi * i / size)) for i in range(1, size + 1)})
+        return G, pos
+    if family == "grid":
+        H = nx.grid_2d_graph(size, size)
+        G = nx.convert_node_labels_to_integers(H, ordering="sorted", label_attribute="ij")
+        return G, {v: (G.nodes[v]["ij"][1], -G.nodes[v]["ij"][0]) for v in G}
+    if family == "nested":
+        return stm.create_nested_graph(size)
+    if family == "random geometric":
+        n = 4 * size
+        r = 1.6 * np.sqrt(np.log(n) / (np.pi * n))
+        G = nx.random_geometric_graph(n, r, seed=seed)
+        while not nx.is_connected(G):
+            r *= 1.1
+            G = nx.random_geometric_graph(n, r, seed=seed)
+        return G, nx.get_node_attributes(G, "pos")
+    raise ValueError(f"unknown family {family!r}")
+
+
+def barbell_with_bridge_weight(t, k=4):
+    G, pos = build_family("barbell", k)
+    bridges = {frozenset(e) for e in nx.bridges(G)}
+    with_weights(G, [t if frozenset(e) in bridges else 1.0 for e in G.edges()])
+    return G, pos
+
+
+# ---------------------------------------------------------------------------------------------
+# JSON API used by the page
+# ---------------------------------------------------------------------------------------------
+
+
+def _png(fig):
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=100, bbox_inches="tight")
+    plt.close(fig)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _report_text(G, res):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report(G, res)
+    return out.getvalue()
+
+
+def _numbers(G, res):
+    return {
+        "n": G.number_of_nodes(), "m": G.number_of_edges(),
+        "mod2": float(res["mod2"]), "S": float(res["S"]), "D": float(res["D"]), "avg": float(res["avg"]),
+        "homogeneous": bool(np.isclose(res["S"], res["D"])),
+        "levels": [float(x) for x in np.unique(np.round(res["w"], 7))],
+    }
+
+
+def explorer(family, size, weights, seed):
+    """Same computation and figure as explore() in the notebook."""
+    size, seed = int(size), int(seed)
+    G, pos = build_family(family, size, seed)
+    if weights == "uniform":
+        with_weights(G)
+    else:
+        with_weights(G, np.random.default_rng(seed).integers(1, 4, G.number_of_edges()))
+    try:
+        res = tree_modulus_summary(G)
+    except ZeroDivisionError:
+        return json.dumps({"ok": False, "message": (
+            "stm.weta could not finish for this graph and these weights "
+            "(its minimum-cut step returned an empty vertex set). Try another seed or size.")})
+    fig, ax = plt.subplots(figsize=(6.4, 5.0))
+    draw_levels(G, pos, res["w"], ax=ax, title=f"{family}, size {size}, {weights} weights")
+    return json.dumps({"ok": True, "png": _png(fig), "report": _report_text(G, res), "numbers": _numbers(G, res)})
+
+
+_SWEEP = {}
+
+
+def bridge_sweep():
+    """Compute S, D and sigma(E)/(n-1) of the barbell on the same grid of bridge weights as the notebook."""
+    t_grid = np.round(np.arange(0.25, 4.0001, 0.125), 4)
+    sweep = [tree_modulus_summary(barbell_with_bridge_weight(t)[0]) for t in t_grid]
+    s_t = np.array([r["S"] for r in sweep])
+    d_t = np.array([r["D"] for r in sweep])
+    _SWEEP.update(T=t_grid, S=s_t, D=d_t, AVG=np.array([r["avg"] for r in sweep]),
+                  T_STAR=t_grid[np.argmin(d_t - s_t)])
+    return json.dumps({"ok": True, "points": int(len(t_grid)), "t_star": float(_SWEEP["T_STAR"])})
+
+
+def _plot_bridge_curves(ax, t, res):
+    T, S, D, AVG, T_STAR = (_SWEEP[k] for k in ("T", "S", "D", "AVG", "T_STAR"))
+    ax.plot(T, AVG, color=INK2, lw=1, label=r"$\sigma(E)/(n-1)$")
+    ax.plot(T, D, color=SERIES[1], label=r"$D_\sigma$  fractional arboricity")
+    ax.plot(T, S, color=SERIES[0], label=r"$S_\sigma$  strength")
+    ax.annotate(f"S = D at t = {fmt(T_STAR)}", xy=(T_STAR, np.interp(T_STAR, T, S)),
+                xytext=(T_STAR + 0.35, 0.6), color=INK2, fontsize=9,
+                arrowprops=dict(arrowstyle="-", color=INK2, lw=0.8))
+    ax.axvline(t, color=AXIS, lw=1, zorder=0)
+    for value, color in ((res["D"], SERIES[1]), (res["S"], SERIES[0])):
+        ax.plot([t], [value], "o", ms=8, color=color, mec="white", mew=2, zorder=4)
+    ax.set_xlabel("bridge weight t")
+    ax.set_ylim(0, 4.2)
+    ax.grid(True, axis="y")
+    ax.legend(loc="upper left", fontsize=9)
+
+
+def bridge(t):
+    """Same computation and figure as bridge_view() in the notebook."""
+    if not _SWEEP:
+        bridge_sweep()
+    t = float(t)
+    G, pos = barbell_with_bridge_weight(t)
+    res = tree_modulus_summary(G)
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(11, 4), gridspec_kw={"width_ratios": [1.3, 1]})
+    _plot_bridge_curves(ax0, t, res)
+    draw_levels(G, pos, res["w"], ax=ax1, title=f"bridge weight t = {t:g}")
+    fig.tight_layout()
+    return json.dumps({"ok": True, "png": _png(fig), "report": _report_text(G, res), "numbers": _numbers(G, res)})
+</script>
+
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ Python (Pyodide)
+   pythonEngine() runs in the Web Worker or, from file://, on the page. It is written as one
+   self-contained function so that the worker can be built from its source text. */
+function pythonEngine() {
+  const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
+  const COMMANDS = ["explorer", "bridge_sweep", "bridge"];
+  let api = null;
+  return async function handle({ cmd, args, files }) {
+    if (cmd === "init") {
+      const { loadPyodide } = await import(PYODIDE + "pyodide.mjs");
+      const pyodide = await loadPyodide({ indexURL: PYODIDE });
+      await pyodide.loadPackage(["numpy", "networkx", "matplotlib"], { messageCallback: () => {} });
+      for (const [name, text] of Object.entries(files)) pyodide.FS.writeFile(name, text);
+      api = pyodide.pyimport("modulus_app");
+      return null;
+    }
+    if (!COMMANDS.includes(cmd)) throw new Error(`unknown command ${cmd}`);
+    const t0 = performance.now();
+    const result = JSON.parse(api[cmd](...args));
+    result.seconds = (performance.now() - t0) / 1000;
+    return result;
+  };
+}
+
+const WORKER_CODE = `const handle = (${pythonEngine})();
+self.onmessage = async ({ data: { id, ...message } }) => {
+  try { self.postMessage({ id, ok: true, result: await handle(message) }); }
+  catch (err) { self.postMessage({ id, ok: false, error: String((err && err.message) || err) }); }
+};`;
+
+function inWorker() {
+  const url = URL.createObjectURL(new Blob([WORKER_CODE], { type: "text/javascript" }));
+  const worker = new Worker(url, { type: "module" });
+  const pending = new Map();
+  let nextId = 0;
+  worker.onmessage = ({ data }) => {
+    const request = pending.get(data.id);
+    pending.delete(data.id);
+    if (request) data.ok ? request.resolve(data.result) : request.reject(new Error(data.error));
+  };
+  worker.onerror = (event) => {
+    for (const request of pending.values()) request.reject(new Error(event.message || "the Web Worker failed"));
+    pending.clear();
+  };
+  const send = (message) => new Promise((resolve, reject) => {
+    const id = ++nextId;
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, ...message });
+  });
+  send.stop = () => worker.terminate();
+  return send;
+}
+
+function onPage() {
+  const handle = pythonEngine();
+  return async (message) => {
+    await new Promise((resolve) => setTimeout(resolve, 30));   // let "Computing…" appear first
+    return handle(message);
+  };
+}
+
+async function pythonFiles() {
+  const files = {};
+  for (const script of document.querySelectorAll('script[type="text/x-python"]')) {
+    let text = script.textContent;
+    if (!text.trim() && script.dataset.src) {
+      const response = await fetch(script.dataset.src).catch(() => null);
+      if (!response || !response.ok) {
+        throw new Error(`could not load ${script.dataset.src}; open the built page in _build/html/_static/ instead`);
+      }
+      text = await response.text();
+    }
+    files[script.id] = text;
+  }
+  return files;
+}
+
+const ON_FILE = location.protocol === "file:";
+let send = null;
+
+async function startPython() {
+  const files = await pythonFiles();
+  if (!ON_FILE) {
+    try {
+      send = inWorker();
+      await send({ cmd: "init", files });
+      return;
+    } catch (err) {
+      if (send && send.stop) send.stop();
+      console.warn("Python could not start in a Web Worker; running it on the page instead.", err);
+    }
+  }
+  send = onPage();
+  await send({ cmd: "init", files });
+}
+
+/* ------------------------------------------------------------------ the two experiments */
+const APPS = {
+  explorer: {
+    cmd: "explorer",
+    args: (f) => [f.family.value, Number(f.size.value), f.weights.value, Number(f.seed.value)],
+  },
+  bridge: {
+    cmd: "bridge",
+    args: (f) => [Number(f.t.value)],
+    prepare: (say) => {
+      say("Computing S and D for 31 bridge weights…");
+      return send({ cmd: "bridge_sweep", args: [] });
+    },
+  },
+};
+
+const LOADING = "Loading Python in your browser (Pyodide with NumPy, NetworkX and Matplotlib). " +
+  "The first visit downloads about 20 MB, which your browser then caches…" +
+  (ON_FILE ? " Because this page was opened from a file, Python runs on the page itself, " +
+             "so the page may pause briefly while it computes." : "");
+
+async function mount(section, python) {
+  const app = APPS[section.id];
+  const form = section.querySelector("form");
+  const status = section.querySelector(".status");
+  const figure = section.querySelector(".figure");
+  const report = section.querySelector(".report");
+  const say = (text) => { status.textContent = text; };
+
+  form.addEventListener("submit", (event) => event.preventDefault());
+  form.addEventListener("input", (event) => {               // slider readouts
+    const output = event.target.parentElement.querySelector("output");
+    if (output) output.value = String(Number(event.target.value));
+  });
+
+  /* Recompute with the current control values. While a run is in progress only the latest
+     request is kept, so moving a slider quickly never piles up work. */
+  let busy = false;
+  let again = false;
+  async function run() {
+    if (busy) { again = true; return; }
+    busy = true;
+    section.dataset.state = "busy";
+    say("Computing in your browser…");
+    const args = app.args(form.elements);
+    try {
+      const result = await send({ cmd: app.cmd, args });
+      section.dataset.args = JSON.stringify(args);
+      section.modulusResult = result;
+      if (result.ok) {
+        const r = result.numbers;
+        figure.src = `data:image/png;base64,${result.png}`;
+        figure.alt = `Graph with n = ${r.n}, m = ${r.m}; Mod_2 = ${r.mod2.toFixed(4)}, ` +
+          `strength ${r.S.toFixed(4)}, fractional arboricity ${r.D.toFixed(4)}.`;
+        figure.hidden = false;
+        report.textContent = result.report;
+        say(`Computed in ${result.seconds.toFixed(2)} s in your browser.`);
+      } else {
+        figure.hidden = true;
+        report.textContent = result.message;
+        say("");
+      }
+    } catch (err) {
+      section.dataset.state = "error";
+      say(`Error: ${err.message}`);
+      busy = false;
+      return;
+    }
+    busy = false;
+    if (again) { again = false; run(); } else section.dataset.state = "ready";
+  }
+  form.addEventListener("change", run);
+
+  section.dataset.state = "loading";
+  say(LOADING);
+  try {
+    await python;
+    if (app.prepare) await app.prepare(say);
+  } catch (err) {
+    section.dataset.state = "error";
+    say(`Could not start Python in this browser: ${err.message}`);
+    return;
+  }
+  form.querySelector("fieldset").disabled = false;
+  run();
+}
+
+/* ------------------------------------------------------------------ page set-up */
+const EMBEDDED = window.parent !== window;
+
+// Follow the book's light/dark theme when embedded on the same site; otherwise follow the system.
+function syncTheme() {
+  let mode = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  if (EMBEDDED) {
+    try { mode = parent.document.documentElement.dataset.theme || mode; } catch (_) { /* other origin, e.g. file:// */ }
+  }
+  if (document.documentElement.dataset.theme !== mode) document.documentElement.dataset.theme = mode;
+}
+syncTheme();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncTheme);
+
+if (EMBEDDED) {
+  document.documentElement.classList.add("embedded");
+  try {
+    new MutationObserver(syncTheme).observe(parent.document.documentElement,
+      { attributes: true, attributeFilter: ["data-theme"] });
+  } catch (_) { /* other origin */ }
+  // Tell the book page how tall this page is, so it can size the iframe to fit.
+  new ResizeObserver(() => parent.postMessage(
+    { modulusAppHeight: Math.ceil(document.documentElement.getBoundingClientRect().height) }, "*"))
+    .observe(document.documentElement);
+}
+
+const wanted = location.hash.slice(1);
+const sections = [...document.querySelectorAll("section.app")]
+  .filter((section) => {
+    section.hidden = Object.hasOwn(APPS, wanted) && section.id !== wanted;
+    return !section.hidden;
+  });
+// One Python for every experiment on this page, started once the page is in view: each
+// iframe of the book starts its own Python, so this keeps them from loading at the same time.
+const inView = new Promise((resolve) => {
+  const observer = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) { observer.disconnect(); resolve(); }
+  });
+  observer.observe(document.body);
+});
+const python = inView.then(startPython);
+for (const section of sections) mount(section, python);
+</script>
+</body>
+</html>
