@@ -31,11 +31,35 @@ jobs:
           if [ -f requirements.txt ]; then
             pip install -r requirements.txt
           else
-            pip install -U jupyter-book sphinxcontrib-bibtex
+            pip install -U "jupyter-book>=1.0,<2" sphinxcontrib-bibtex
           fi
 
+      # Build from an empty _build folder: the committed _build/ may hold stale copies.
       - name: Build the book
-        run: jupyter-book build .
+        run: |
+          rm -rf _build
+          jupyter-book build . --all
+
+      # The interactive_modulus page embeds _static/modulus_app.html, which runs Python in the
+      # visitor's browser (Pyodide). Fail the deployment if that page is missing or out of date.
+      - name: Check the in-browser (Pyodide) page
+        run: |
+          set -e
+          python - <<'EOF'
+          import pathlib
+          published = pathlib.Path("_build/html/_static/modulus_app.html").read_text(encoding="utf-8")
+          page = pathlib.Path("tree_book/web/modulus_app.html").read_text(encoding="utf-8")
+          source = pathlib.Path("tree_book/spanningtreemar2025.py").read_text(encoding="utf-8")
+          slot = '<script type="text/x-python" id="spanningtreemar2025.py"'
+          filled = f'{slot}>\n{source}</script>'
+          assert filled in published, "spanningtreemar2025.py in modulus_app.html is out of date"
+          assert published.replace(filled, f'{slot} data-src="../spanningtreemar2025.py"></script>') == page, \
+              "modulus_app.html is out of date"
+          print("modulus_app.html is current and carries the current spanningtreemar2025.py")
+          EOF
+          grep -q '_static/modulus_app.html#explorer' _build/html/tree_book/interactive_modulus.html
+          grep -q '_static/modulus_app.html#bridge' _build/html/tree_book/interactive_modulus.html
+          touch _build/html/.nojekyll
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
